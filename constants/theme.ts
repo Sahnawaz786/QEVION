@@ -1,0 +1,52 @@
+/** QEVION Stitch design tokens — do not invent alternate colors. */
+export const colors = {
+  background: '#F8F9FB',
+  surface: '#F8F9FB',
+  surfaceLowest: '#FFFFFF',
+  surfaceLow: '#F2F4F6',
+  surfaceHigh: '#E6E8EA',
+  surfaceHighest: '#E0E3E5',
+  surfaceContainer: '#ECEEF0',
+  text: '#191C1E',
+  textMuted: '#43474F',
+  textSecondary: '#545F72',
+  primary: '#00244C',
+  primaryContainer: '#0B3A6E',
+  primaryPressed: '#001B3C',
+  primaryFixed: '#D5E3FF',
+  onPrimary: '#FFFFFF',
+  onPrimaryContainer: '#81A5E0',
+  onPrimaryFixed: '#001B3C',
+  onPrimaryFixedVariant: '#1E477C',
+  outline: '#737780',
+  outlineVariant: '#C3C6D1',
+  border: '#C3C6D1',
+  danger: '#BA1A1A',
+  dangerBg: '#FFDAD6',
+  dangerBorder: '#F5C2C0',
+  dangerText: '#93000A',
+  success: '#047857',
+  successBg: '#ECFDF5',
+  successBorder: '#A7F3D0',
+  warningBg: '#FFFBEB',
+  warningText: '#B45309',
+  warningBorder: '#FDE68A',
+  inputBg: '#FFFFFF',
+  inverseSurface: '#2D3133',
+  secondaryContainer: '#D5E0F7',
+};
+
+export const spacing = {
+  xs: 4,
+  sm: 8,
+  md: 16,
+  lg: 24,
+  xl: 32,
+};
+
+export const radii = {
+  sm: 8,
+  md: 12,
+  lg: 16,
+  full: 9999,
+};
