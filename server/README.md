@@ -39,11 +39,12 @@ API listens on `http://0.0.0.0:3001` (do not change host/port startup for PM2).
 1. In Cloudflare dashboard → R2 → create a bucket (e.g. `qevion-photos`).
 2. Enable **public access** for that bucket (or attach a custom domain). Set `PUBLIC_PHOTO_BASE_URL` to the public base **without** a trailing slash (example: `https://pub-xxxxx.r2.dev` or `https://photos.yourdomain.com`).
 3. Create an R2 API token with Object Read & Write on that bucket. Fill:
-   - `R2_ACCOUNT_ID`
+   - `R2_ENDPOINT` (`https://<accountid>.r2.cloudflarestorage.com`)
    - `R2_ACCESS_KEY_ID`
    - `R2_SECRET_ACCESS_KEY`
-   - `R2_BUCKET`
-4. Optional: `PRESIGN_TTL_SECONDS` (default 300), `MAX_UPLOAD_BYTES` (default 1000000).
+   - `R2_PUBLIC_BUCKET` / `R2_PRIVATE_BUCKET`
+   - `PUBLIC_PHOTO_BASE_URL`
+4. Optional: `PRESIGN_TTL_SECONDS` (default 300), `MAX_UPLOAD_BYTES` (default 10485760).
 5. **CORS:** native mobile apps do not need R2 CORS. For an Expo **web** build, allow your web origin on the bucket with methods `PUT`, `GET`, `HEAD` and headers `Content-Type`.
 
 Migrate existing base64 `imageUrl` rows to R2:

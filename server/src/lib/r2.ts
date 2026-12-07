@@ -3,9 +3,10 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { randomUUID } from 'node:crypto';
 
 export type R2Config = {
-  accountId: string;
+  endpoint: string;
   accessKeyId: string;
   secretAccessKey: string;
+  /** Product photos use the public bucket */
   bucket: string;
   publicPhotoBaseUrl: string;
   presignTtlSeconds: number;
@@ -15,11 +16,19 @@ export type R2Config = {
 let cachedConfig: R2Config | null = null;
 let cachedClient: S3Client | null = null;
 
-function requireEnv(name: string): string {
-  const value = process.env[name]?.trim();
+function env(...names: string[]): string | undefined {
+  for (const name of names) {
+    const value = process.env[name]?.trim();
+    if (value) return value;
+  }
+  return undefined;
+}
+
+function requireEnv(...names: string[]): string {
+  const value = env(...names);
   if (!value) {
     throw new Error(
-      `Missing ${name}. Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET, and PUBLIC_PHOTO_BASE_URL in server/.env`,
+      `Missing ${names.join(' or ')}. Expected R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_PUBLIC_BUCKET, PUBLIC_PHOTO_BASE_URL`,
     );
   }
   return value;
@@ -28,10 +37,11 @@ function requireEnv(name: string): string {
 export function getR2Config(): R2Config {
   if (cachedConfig) return cachedConfig;
 
-  const accountId = requireEnv('R2_ACCOUNT_ID');
+  const endpoint = requireEnv('R2_ENDPOINT').replace(/\/$/, '');
   const accessKeyId = requireEnv('R2_ACCESS_KEY_ID');
   const secretAccessKey = requireEnv('R2_SECRET_ACCESS_KEY');
-  const bucket = requireEnv('R2_BUCKET');
+  // Photos are public reads — prefer R2_PUBLIC_BUCKET
+  const bucket = requireEnv('R2_PUBLIC_BUCKET', 'R2_PRIVATE_BUCKET');
   const publicPhotoBaseUrl = requireEnv('PUBLIC_PHOTO_BASE_URL').replace(/\/$/, '');
 
   const presignTtlSeconds = Number(process.env.PRESIGN_TTL_SECONDS ?? 300);
@@ -40,12 +50,12 @@ export function getR2Config(): R2Config {
   if (!Number.isFinite(presignTtlSeconds) || presignTtlSeconds < 30 || presignTtlSeconds > 3600) {
     throw new Error('PRESIGN_TTL_SECONDS must be between 30 and 3600');
   }
-  if (!Number.isFinite(maxUploadBytes) || maxUploadBytes < 10_000 || maxUploadBytes > 10_000_000) {
-    throw new Error('MAX_UPLOAD_BYTES must be between 10000 and 10000000');
+  if (!Number.isFinite(maxUploadBytes) || maxUploadBytes < 10_000 || maxUploadBytes > 20 * 1024 * 1024) {
+    throw new Error('MAX_UPLOAD_BYTES must be between 10000 and 20971520');
   }
 
   cachedConfig = {
-    accountId,
+    endpoint,
     accessKeyId,
     secretAccessKey,
     bucket,
@@ -61,7 +71,7 @@ export function getR2Client(): S3Client {
   const config = getR2Config();
   cachedClient = new S3Client({
     region: 'auto',
-    endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
+    endpoint: config.endpoint,
     credentials: {
       accessKeyId: config.accessKeyId,
       secretAccessKey: config.secretAccessKey,
