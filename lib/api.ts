@@ -61,6 +61,7 @@ export type BarcodeLookupResult =
 
 type ApiErrorBody = {
   error?: string;
+  message?: string;
 };
 
 async function request<T>(
@@ -90,7 +91,9 @@ async function request<T>(
 
   const data = (await response.json().catch(() => ({}))) as T & ApiErrorBody;
   if (!response.ok) {
-    throw new Error(data.error ?? `Request failed (${response.status})`);
+    throw new Error(
+      data.error || data.message || `Request failed (${response.status})`,
+    );
   }
   return data;
 }
