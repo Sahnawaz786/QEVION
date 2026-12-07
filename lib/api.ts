@@ -2,7 +2,7 @@ import Constants from 'expo-constants';
 
 /**
  * Dev PC LAN IP (works for physical phone + emulator when API binds 0.0.0.0).
- * Contabo later: set EXPO_PUBLIC_API_URL=http://YOUR_CONTABO_IP:3001
+ * Contabo later: set EXPO_PUBLIC_API_URL=https://inventory.quivom.com
  */
 const DEV_API_URL = 'http://192.168.1.11:3001';
 
@@ -39,6 +39,32 @@ export type Product = {
   updatedAt: string;
 };
 
+/** Lean row from GET /products list */
+export type ProductListItem = {
+  id: string;
+  name: string;
+  barcode: string;
+  pricePaise: number;
+  priceRupees: number;
+  stockQty: number;
+  brand: string | null;
+  category: string | null;
+  imageUrl: string | null;
+  createdAt: string;
+};
+
+export type ProductListResponse = {
+  items: ProductListItem[];
+  nextCursor: string | null;
+};
+
+export type PresignUploadResponse = {
+  uploadUrl: string;
+  key: string;
+  publicUrl: string;
+  expiresIn: number;
+};
+
 export type PublicBarcodeSuggestion = {
   barcode: string;
   name: string;
@@ -62,6 +88,20 @@ export type BarcodeLookupResult =
 type ApiErrorBody = {
   error?: string;
   message?: string;
+};
+
+export type ProductWriteBody = {
+  name: string;
+  barcode: string;
+  priceRupees: number;
+  stockQty?: number;
+  brand?: string | null;
+  category?: string | null;
+  sku?: string | null;
+  color?: string | null;
+  notes?: string | null;
+  imageUrl?: string | null;
+  imageKey?: string | null;
 };
 
 async function request<T>(
@@ -91,9 +131,7 @@ async function request<T>(
 
   const data = (await response.json().catch(() => ({}))) as T & ApiErrorBody;
   if (!response.ok) {
-    throw new Error(
-      data.error || data.message || `Request failed (${response.status})`,
-    );
+    throw new Error(data.error || data.message || `Request failed (${response.status})`);
   }
   return data;
 }
@@ -138,8 +176,12 @@ export const api = {
   me(token: string) {
     return request<{ user: AuthUser }>('/auth/me', { token });
   },
-  listProducts(token: string) {
-    return request<{ products: Product[] }>('/products', { token });
+  listProducts(token: string, params?: { limit?: number; cursor?: string | null }) {
+    const search = new URLSearchParams();
+    if (params?.limit != null) search.set('limit', String(params.limit));
+    if (params?.cursor) search.set('cursor', params.cursor);
+    const qs = search.toString();
+    return request<ProductListResponse>(`/products${qs ? `?${qs}` : ''}`, { token });
   },
   getProduct(token: string, id: string) {
     return request<{ product: Product }>(`/products/${id}`, { token });
@@ -156,43 +198,21 @@ export const api = {
       { token },
     );
   },
-  createProduct(
-    token: string,
-    body: {
-      name: string;
-      barcode: string;
-      priceRupees: number;
-      stockQty?: number;
-      brand?: string | null;
-      category?: string | null;
-      sku?: string | null;
-      color?: string | null;
-      notes?: string | null;
-      imageUrl?: string | null;
-    },
-  ) {
+  presignUpload(token: string, contentType: string) {
+    return request<PresignUploadResponse>('/uploads/presign', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ contentType }),
+    });
+  },
+  createProduct(token: string, body: ProductWriteBody) {
     return request<{ product: Product }>('/products', {
       method: 'POST',
       token,
       body: JSON.stringify(body),
     });
   },
-  updateProduct(
-    token: string,
-    id: string,
-    body: Partial<{
-      name: string;
-      barcode: string;
-      priceRupees: number;
-      stockQty: number;
-      brand: string | null;
-      category: string | null;
-      sku: string | null;
-      color: string | null;
-      notes: string | null;
-      imageUrl: string | null;
-    }>,
-  ) {
+  updateProduct(token: string, id: string, body: Partial<ProductWriteBody>) {
     return request<{ product: Product }>(`/products/${id}`, {
       method: 'PATCH',
       token,

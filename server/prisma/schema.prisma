@@ -19,23 +19,40 @@ model User {
 }
 
 model Product {
-  id         String   @id @default(cuid())
+  id         String    @id @default(cuid())
   userId     String
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   name       String
   barcode    String
   pricePaise Int
-  stockQty   Int      @default(0)
+  stockQty   Int       @default(0)
   brand      String?
   category   String?
   sku        String?
   color      String?
   notes      String?
   imageUrl   String?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  /// Soft delete — tombstones stay for sync pull
+  deletedAt  DateTime?
+  /// Monotonic per-write sequence (set by DB trigger, not app code)
+  syncSeq    BigInt    @default(0)
 
-  @@unique([userId, barcode])
+  // NOTE: unique (userId, barcode) WHERE deletedAt IS NULL is a PARTIAL unique
+  // index created in raw SQL — Prisma cannot express partial unique indexes.
+  @@index([userId])
+  @@index([userId, createdAt])
+  @@index([userId, syncSeq])
+}
+
+/// Idempotency store for offline sync pushes (mutationId is client-generated UUID)
+model ProcessedMutation {
+  mutationId String   @id
+  userId     String
+  result     Json
+  createdAt  DateTime @default(now())
+
   @@index([userId])
 }
 

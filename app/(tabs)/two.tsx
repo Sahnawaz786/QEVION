@@ -1,10 +1,11 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useInfiniteQuery } from '@tanstack/react-query';
+import { Image } from 'expo-image';
+import { useRouter } from 'expo-router';
+import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Image,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -16,39 +17,31 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { colors, radii, spacing } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
-import { api, type Product } from '@/lib/api';
+import { api, type ProductListItem } from '@/lib/api';
 import { formatRupees } from '@/lib/money';
+import { productKeys } from '@/lib/queryClient';
 
 /** Stitch: Catalog — Grid Variation */
 export default function CatalogScreen() {
   const { token, signOut } = useAuth();
   const router = useRouter();
-  const [products, setProducts] = useState<Product[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('all');
 
-  const load = useCallback(
-    async (mode: 'initial' | 'refresh' = 'initial') => {
-      if (!token) return;
-      if (mode === 'refresh') setRefreshing(true);
-      else setLoading(true);
-      try {
-        const result = await api.listProducts(token);
-        setProducts(result.products);
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
-      }
+  const productsQuery = useInfiniteQuery({
+    queryKey: productKeys.list(),
+    enabled: !!token,
+    initialPageParam: null as string | null,
+    queryFn: async ({ pageParam }) => {
+      if (!token) throw new Error('Sign in again');
+      return api.listProducts(token, { limit: 30, cursor: pageParam });
     },
-    [token],
-  );
+    getNextPageParam: (last) => last.nextCursor,
+  });
 
-  useFocusEffect(
-    useCallback(() => {
-      void load('initial');
-    }, [load]),
+  const products = useMemo(
+    () => productsQuery.data?.pages.flatMap((page) => page.items) ?? [],
+    [productsQuery.data],
   );
 
   const categories = useMemo(() => {
@@ -67,14 +60,7 @@ export default function CatalogScreen() {
         (product.category ?? '').toLowerCase() === category.toLowerCase();
       if (!matchesCategory) return false;
       if (!q) return true;
-      const haystack = [
-        product.name,
-        product.barcode,
-        product.sku ?? '',
-        product.brand ?? '',
-      ]
-        .join(' ')
-        .toLowerCase();
+      const haystack = [product.name, product.barcode, product.brand ?? ''].join(' ').toLowerCase();
       return haystack.includes(q);
     });
   }, [products, query, category]);
@@ -101,6 +87,9 @@ export default function CatalogScreen() {
     };
   }
 
+  const loading = productsQuery.isPending && !productsQuery.data;
+  const refreshing = productsQuery.isRefetching && !productsQuery.isFetchingNextPage;
+
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
@@ -120,7 +109,7 @@ export default function CatalogScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Search name, SKU, or barcode"
+            placeholder="Search name, brand, or barcode"
             placeholderTextColor="rgba(67,71,79,0.7)"
             style={styles.searchInput}
           />
@@ -142,7 +131,7 @@ export default function CatalogScreen() {
         </View>
       </View>
 
-      {loading && !refreshing ? (
+      {loading ? (
         <View style={styles.centered}>
           <ActivityIndicator color={colors.primaryContainer} />
         </View>
@@ -155,10 +144,16 @@ export default function CatalogScreen() {
           contentContainerStyle={styles.list}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
+          onEndReached={() => {
+            if (productsQuery.hasNextPage && !productsQuery.isFetchingNextPage) {
+              void productsQuery.fetchNextPage();
+            }
+          }}
+          onEndReachedThreshold={0.4}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              onRefresh={() => void load('refresh')}
+              onRefresh={() => void productsQuery.refetch()}
               tintColor={colors.primaryContainer}
             />
           }
@@ -166,12 +161,22 @@ export default function CatalogScreen() {
             <View style={styles.empty}>
               <Text style={styles.emptyTitle}>No matching products</Text>
               <Text style={styles.emptyBody}>
-                Try searching a different name, SKU, or barcode.
+                Try searching a different name, brand, or barcode.
               </Text>
             </View>
           }
-          renderItem={({ item }) => {
+          ListFooterComponent={
+            productsQuery.isFetchingNextPage ? (
+              <ActivityIndicator
+                style={{ marginVertical: 16 }}
+                color={colors.primaryContainer}
+              />
+            ) : undefined
+          }
+          renderItem={({ item }: { item: ProductListItem }) => {
             const tone = stockTone(item.stockQty);
+            const safeImage =
+              item.imageUrl && !item.imageUrl.startsWith('data:') ? item.imageUrl : null;
             return (
               <Pressable
                 onPress={() =>
@@ -179,8 +184,13 @@ export default function CatalogScreen() {
                 }
                 style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
                 <View style={styles.thumb}>
-                  {item.imageUrl ? (
-                    <Image source={{ uri: item.imageUrl }} style={styles.thumbImage} resizeMode="contain" />
+                  {safeImage ? (
+                    <Image
+                      source={{ uri: safeImage }}
+                      style={styles.thumbImage}
+                      contentFit="contain"
+                      cachePolicy="memory-disk"
+                    />
                   ) : (
                     <MaterialIcons name="inventory-2" size={28} color={colors.outlineVariant} />
                   )}
@@ -189,7 +199,7 @@ export default function CatalogScreen() {
                   {item.name}
                 </Text>
                 <Text style={styles.cardMeta} numberOfLines={1}>
-                  {item.sku ? `SKU ${item.sku}` : item.barcode}
+                  {item.barcode}
                 </Text>
                 <View style={styles.cardFooter}>
                   <Text style={styles.cardPrice}>{formatRupees(item.pricePaise)}</Text>
@@ -222,48 +232,40 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   title: {
-    fontSize: 18,
     fontFamily: 'IBMPlexSans_700Bold',
+    fontSize: 22,
     color: colors.primary,
   },
-  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   count: {
-    fontSize: 12,
     fontFamily: 'IBMPlexSans_500Medium',
+    fontSize: 12,
     color: colors.textMuted,
-    backgroundColor: colors.surfaceLow,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: radii.full,
-    overflow: 'hidden',
   },
   signOut: {
-    fontSize: 12,
     fontFamily: 'IBMPlexSans_500Medium',
-    color: colors.textMuted,
+    fontSize: 13,
+    color: colors.danger,
   },
   searchWrap: {
     marginHorizontal: spacing.md,
     marginBottom: 10,
-    position: 'relative',
-    justifyContent: 'center',
-  },
-  searchIcon: {
-    position: 'absolute',
-    left: 12,
-    zIndex: 1,
-  },
-  searchInput: {
+    height: 42,
+    borderRadius: radii.sm,
     backgroundColor: colors.surfaceLow,
     borderWidth: 1,
-    borderColor: 'rgba(195,198,209,0.6)',
-    borderRadius: radii.sm,
-    paddingLeft: 40,
-    paddingRight: 12,
-    paddingVertical: 10,
-    fontSize: 14,
+    borderColor: 'rgba(195,198,209,0.5)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+  },
+  searchIcon: { marginRight: 6 },
+  searchInput: {
+    flex: 1,
     fontFamily: 'IBMPlexSans_400Regular',
+    fontSize: 14,
     color: colors.text,
+    paddingVertical: 0,
   },
   chips: {
     flexDirection: 'row',
@@ -273,48 +275,51 @@ const styles = StyleSheet.create({
     paddingBottom: 12,
   },
   chip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: radii.full,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-  },
-  chipActive: { backgroundColor: colors.primaryContainer },
-  chipIdle: {
-    backgroundColor: colors.surfaceLow,
     borderWidth: 1,
+  },
+  chipIdle: {
+    backgroundColor: colors.surfaceLowest,
     borderColor: 'rgba(195,198,209,0.6)',
   },
+  chipActive: {
+    backgroundColor: colors.secondaryContainer,
+    borderColor: colors.secondaryContainer,
+  },
   chipText: {
-    fontSize: 12,
     fontFamily: 'IBMPlexSans_500Medium',
+    fontSize: 12,
     color: colors.textMuted,
   },
-  chipTextActive: { color: colors.onPrimary },
-  list: { padding: spacing.md, paddingBottom: 100, gap: 0 },
-  row: { gap: 12, marginBottom: 12 },
+  chipTextActive: { color: colors.onPrimaryFixedVariant },
+  centered: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  list: { padding: spacing.md, paddingBottom: 32 },
+  row: { gap: 12 },
   card: {
     flex: 1,
     backgroundColor: colors.surfaceLowest,
     borderRadius: radii.md,
     borderWidth: 1,
-    borderColor: 'rgba(195,198,209,0.4)',
-    padding: 12,
+    borderColor: 'rgba(195,198,209,0.45)',
+    padding: 10,
+    marginBottom: 12,
   },
   thumb: {
-    height: 112,
+    height: 110,
     borderRadius: radii.sm,
-    overflow: 'hidden',
-    backgroundColor: 'rgba(242,244,246,0.6)',
-    borderWidth: 1,
-    borderColor: 'rgba(195,198,209,0.3)',
+    backgroundColor: colors.surfaceLow,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 10,
+    overflow: 'hidden',
+    marginBottom: 8,
   },
   thumbImage: { width: '100%', height: '100%' },
   cardName: {
-    fontSize: 14,
-    lineHeight: 18,
     fontFamily: 'IBMPlexSans_600SemiBold',
+    fontSize: 13,
+    lineHeight: 18,
     color: colors.text,
     minHeight: 36,
   },
@@ -325,49 +330,44 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
   },
   cardFooter: {
-    marginTop: 10,
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(195,198,209,0.3)',
+    marginTop: 8,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 4,
+    gap: 6,
   },
   cardPrice: {
-    fontFamily: 'IBMPlexMono_600SemiBold',
+    fontFamily: 'IBMPlexSans_600SemiBold',
     fontSize: 14,
-    color: colors.text,
+    color: colors.primaryContainer,
   },
   stockPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    borderRadius: radii.full,
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderWidth: 1,
+    borderRadius: radii.full,
   },
   stockDot: { width: 6, height: 6, borderRadius: 3 },
-  stockText: { fontSize: 11, fontFamily: 'IBMPlexSans_500Medium' },
-  stockOk: { backgroundColor: colors.successBg, borderColor: colors.successBorder },
-  stockOkText: { color: colors.success },
-  stockMid: { backgroundColor: colors.warningBg, borderColor: colors.warningBorder },
-  stockMidText: { color: colors.warningText },
-  stockLow: { backgroundColor: colors.dangerBg, borderColor: colors.dangerBg },
+  stockText: { fontFamily: 'IBMPlexSans_500Medium', fontSize: 11 },
+  stockLow: { backgroundColor: colors.dangerBg },
   stockLowText: { color: colors.dangerText },
-  empty: { paddingVertical: 64, alignItems: 'center', gap: 6 },
+  stockMid: { backgroundColor: colors.warningBg },
+  stockMidText: { color: colors.warningText },
+  stockOk: { backgroundColor: colors.successBg },
+  stockOkText: { color: colors.success },
+  empty: { paddingTop: 48, alignItems: 'center', gap: 6, paddingHorizontal: 24 },
   emptyTitle: {
-    fontSize: 14,
-    fontFamily: 'IBMPlexSans_500Medium',
+    fontFamily: 'IBMPlexSans_600SemiBold',
+    fontSize: 16,
     color: colors.text,
   },
   emptyBody: {
-    fontSize: 12,
     fontFamily: 'IBMPlexSans_400Regular',
+    fontSize: 14,
     color: colors.textMuted,
     textAlign: 'center',
   },
-  centered: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  pressed: { opacity: 0.95, transform: [{ scale: 0.98 }] },
+  pressed: { opacity: 0.92, transform: [{ scale: 0.98 }] },
 });

@@ -1,10 +1,19 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { barcodeVariants, normalizeBarcode } from '../lib/barcodeNormalize.js';
+import { resolveProductImageUrl } from '../lib/productImage.js';
+import { notDeleted, publicProduct } from '../lib/productPublic.js';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth } from '../lib/requireAuth.js';
 
 const optionalText = z.string().trim().max(200).optional().nullable();
+
+const imageUrlField = z
+  .string()
+  .max(2048)
+  .optional()
+  .nullable()
+  .or(z.literal(''));
 
 const createSchema = z.object({
   name: z.string().trim().min(1, 'Name is required').max(200),
@@ -36,8 +45,8 @@ const createSchema = z.object({
   sku: optionalText,
   color: optionalText,
   notes: z.string().trim().max(2000).optional().nullable(),
-  // ponytail: accepts https + local file/data URIs until photo upload exists
-  imageUrl: z.string().max(2_000_000).optional().nullable().or(z.literal('')),
+  imageUrl: imageUrlField,
+  imageKey: z.string().trim().max(512).optional().nullable().or(z.literal('')),
 });
 
 const updateSchema = createSchema.partial();
@@ -46,7 +55,12 @@ const stockSchema = z.object({
   delta: z.number().int(),
 });
 
-function publicProduct(product: {
+const listQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+  cursor: z.string().trim().min(1).optional(),
+});
+
+function listItem(product: {
   id: string;
   name: string;
   barcode: string;
@@ -54,12 +68,8 @@ function publicProduct(product: {
   stockQty: number;
   brand: string | null;
   category: string | null;
-  sku: string | null;
-  color: string | null;
-  notes: string | null;
   imageUrl: string | null;
   createdAt: Date;
-  updatedAt: Date;
 }) {
   return {
     id: product.id,
@@ -70,18 +80,13 @@ function publicProduct(product: {
     stockQty: product.stockQty,
     brand: product.brand,
     category: product.category,
-    sku: product.sku,
-    color: product.color,
-    notes: product.notes,
     imageUrl: product.imageUrl,
     createdAt: product.createdAt,
-    updatedAt: product.updatedAt,
   };
 }
 
 function rupeesToPaise(rupees: number) {
   const paise = Math.round(rupees * 100);
-  // Postgres Int max is 2_147_483_647
   if (!Number.isSafeInteger(paise) || paise > 2_147_483_647) {
     throw new Error('PRICE_TOO_LARGE');
   }
@@ -94,17 +99,89 @@ function emptyToNull(value: string | null | undefined) {
   return trimmed.length ? trimmed : null;
 }
 
+function encodeCursor(createdAt: Date, id: string) {
+  return Buffer.from(`${createdAt.toISOString()}|${id}`, 'utf8').toString('base64url');
+}
+
+function decodeCursor(cursor: string): { createdAt: Date; id: string } | null {
+  try {
+    const raw = Buffer.from(cursor, 'base64url').toString('utf8');
+    const [iso, id] = raw.split('|');
+    if (!iso || !id) return null;
+    const createdAt = new Date(iso);
+    if (Number.isNaN(createdAt.getTime())) return null;
+    return { createdAt, id };
+  } catch {
+    return null;
+  }
+}
+
+function asHttpError(error: unknown, fallback: string) {
+  if (error instanceof Error) {
+    const statusCode =
+      'statusCode' in error && typeof (error as { statusCode?: unknown }).statusCode === 'number'
+        ? (error as { statusCode: number }).statusCode
+        : 400;
+    return { statusCode, message: error.message };
+  }
+  return { statusCode: 500, message: fallback };
+}
+
 export async function productRoutes(app: FastifyInstance) {
   app.get('/products', async (request, reply) => {
     const auth = requireAuth(request, reply);
     if (!auth) return;
 
-    const products = await prisma.product.findMany({
-      where: { userId: auth.sub },
-      orderBy: { updatedAt: 'desc' },
+    const parsed = listQuerySchema.safeParse(request.query);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid list query' });
+    }
+
+    const { limit } = parsed.data;
+    const cursor =
+      parsed.data.cursor != null ? decodeCursor(parsed.data.cursor) : null;
+    if (parsed.data.cursor && !cursor) {
+      return reply.code(400).send({ error: 'Invalid cursor' });
+    }
+
+    const rows = await prisma.product.findMany({
+      where: {
+        userId: auth.sub,
+        ...notDeleted(),
+        ...(cursor
+          ? {
+              OR: [
+                { createdAt: { lt: cursor.createdAt } },
+                { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
+      select: {
+        id: true,
+        name: true,
+        barcode: true,
+        pricePaise: true,
+        stockQty: true,
+        brand: true,
+        category: true,
+        imageUrl: true,
+        createdAt: true,
+      },
     });
 
-    return { products: products.map(publicProduct) };
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+    const last = page[page.length - 1];
+    const nextCursor = hasMore && last ? encodeCursor(last.createdAt, last.id) : null;
+
+    reply.header('Cache-Control', 'private, max-age=30');
+    return {
+      items: page.map(listItem),
+      nextCursor,
+    };
   });
 
   app.post('/products', async (request, reply) => {
@@ -128,6 +205,18 @@ export async function productRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Enter a valid sell price in ₹ (max 1 crore)' });
     }
 
+    let imageUrl: string | null;
+    try {
+      imageUrl = await resolveProductImageUrl({
+        userId: auth.sub,
+        imageUrl: data.imageUrl,
+        imageKey: data.imageKey,
+      });
+    } catch (error) {
+      const err = asHttpError(error, 'Invalid image');
+      return reply.code(err.statusCode).send({ error: err.message });
+    }
+
     try {
       const product = await prisma.product.create({
         data: {
@@ -141,7 +230,7 @@ export async function productRoutes(app: FastifyInstance) {
           sku: emptyToNull(data.sku),
           color: emptyToNull(data.color),
           notes: emptyToNull(data.notes),
-          imageUrl: emptyToNull(data.imageUrl),
+          imageUrl,
         },
       });
       return reply.code(201).send({ product: publicProduct(product) });
@@ -168,7 +257,7 @@ export async function productRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Enter a valid product barcode' });
     }
     const product = await prisma.product.findFirst({
-      where: { userId: auth.sub, barcode: { in: variants } },
+      where: { userId: auth.sub, barcode: { in: variants }, ...notDeleted() },
     });
     if (!product) {
       return reply
@@ -184,7 +273,7 @@ export async function productRoutes(app: FastifyInstance) {
 
     const { id } = request.params as { id: string };
     const product = await prisma.product.findFirst({
-      where: { id, userId: auth.sub },
+      where: { id, userId: auth.sub, ...notDeleted() },
     });
     if (!product) {
       return reply.code(404).send({ error: 'Product not found' });
@@ -206,7 +295,7 @@ export async function productRoutes(app: FastifyInstance) {
     }
 
     const existing = await prisma.product.findFirst({
-      where: { id, userId: auth.sub },
+      where: { id, userId: auth.sub, ...notDeleted() },
     });
     if (!existing) {
       return reply.code(404).send({ error: 'Product not found' });
@@ -219,6 +308,20 @@ export async function productRoutes(app: FastifyInstance) {
         pricePaise = rupeesToPaise(data.priceRupees);
       } catch {
         return reply.code(400).send({ error: 'Enter a valid sell price in ₹ (max 1 crore)' });
+      }
+    }
+
+    let imageUrl: string | null | undefined;
+    if (data.imageUrl !== undefined || data.imageKey !== undefined) {
+      try {
+        imageUrl = await resolveProductImageUrl({
+          userId: auth.sub,
+          imageUrl: data.imageUrl,
+          imageKey: data.imageKey,
+        });
+      } catch (error) {
+        const err = asHttpError(error, 'Invalid image');
+        return reply.code(err.statusCode).send({ error: err.message });
       }
     }
 
@@ -235,7 +338,7 @@ export async function productRoutes(app: FastifyInstance) {
           ...(data.sku !== undefined ? { sku: emptyToNull(data.sku) } : {}),
           ...(data.color !== undefined ? { color: emptyToNull(data.color) } : {}),
           ...(data.notes !== undefined ? { notes: emptyToNull(data.notes) } : {}),
-          ...(data.imageUrl !== undefined ? { imageUrl: emptyToNull(data.imageUrl) } : {}),
+          ...(imageUrl !== undefined ? { imageUrl } : {}),
         },
       });
       return { product: publicProduct(product) };
@@ -258,13 +361,17 @@ export async function productRoutes(app: FastifyInstance) {
 
     const { id } = request.params as { id: string };
     const existing = await prisma.product.findFirst({
-      where: { id, userId: auth.sub },
+      where: { id, userId: auth.sub, ...notDeleted() },
     });
     if (!existing) {
       return reply.code(404).send({ error: 'Product not found' });
     }
 
-    await prisma.product.delete({ where: { id } });
+    // Soft delete so tombstones appear on sync pull
+    await prisma.product.update({
+      where: { id },
+      data: { deletedAt: new Date() },
+    });
     return { ok: true };
   });
 
@@ -279,7 +386,7 @@ export async function productRoutes(app: FastifyInstance) {
     }
 
     const existing = await prisma.product.findFirst({
-      where: { id, userId: auth.sub },
+      where: { id, userId: auth.sub, ...notDeleted() },
     });
     if (!existing) {
       return reply.code(404).send({ error: 'Product not found' });
@@ -290,9 +397,10 @@ export async function productRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Stock cannot go below 0' });
     }
 
+    // Atomic delta — same rule as sync stock_adjust
     const product = await prisma.product.update({
       where: { id },
-      data: { stockQty: nextQty },
+      data: { stockQty: { increment: parsed.data.delta } },
     });
     return { product: publicProduct(product) };
   });

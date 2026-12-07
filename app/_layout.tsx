@@ -9,6 +9,7 @@ import {
   IBMPlexSans_600SemiBold,
   IBMPlexSans_700Bold,
 } from '@expo-google-fonts/ibm-plex-sans';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { useFonts } from 'expo-font';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
@@ -20,6 +21,7 @@ import { colors } from '@/constants/theme';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { ScanSessionProvider } from '@/context/ScanSessionContext';
 import { useAndroidBackNavigation } from '@/hooks/useAndroidBackNavigation';
+import { queryClient } from '@/lib/queryClient';
 
 export { ErrorBoundary } from 'expo-router';
 
@@ -56,11 +58,13 @@ export default function RootLayout() {
   }
 
   return (
-    <AuthProvider>
-      <ScanSessionProvider>
-        <RootNavigator />
-      </ScanSessionProvider>
-    </AuthProvider>
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <ScanSessionProvider>
+          <RootNavigator />
+        </ScanSessionProvider>
+      </AuthProvider>
+    </QueryClientProvider>
   );
 }
 

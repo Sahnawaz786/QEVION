@@ -1,11 +1,12 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { useQueryClient } from '@tanstack/react-query';
+import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Image,
   Pressable,
   StyleSheet,
   Text,
@@ -20,6 +21,8 @@ import { colors, radii, spacing } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { parseRupeesInput } from '@/lib/money';
+import { productKeys } from '@/lib/queryClient';
+import { uploadProductPhoto } from '@/lib/uploadPhoto';
 
 function generateEan13() {
   let digits = '890';
@@ -35,6 +38,7 @@ function generateEan13() {
 /** Stitch: Add Product (+ edit when `id` is passed) */
 export default function NewProductScreen() {
   const { token } = useAuth();
+  const queryClient = useQueryClient();
   const params = useLocalSearchParams<{
     id?: string;
     barcode?: string;
@@ -68,11 +72,14 @@ export default function NewProductScreen() {
     typeof params.category === 'string' ? params.category : '',
   );
   const [notes, setNotes] = useState(typeof params.notes === 'string' ? params.notes : '');
-  const [imageUrl, setImageUrl] = useState(
+  const [photoUri, setPhotoUri] = useState(
     typeof params.imageUrl === 'string' ? params.imageUrl : '',
   );
+  /** When set and equal to photoUri, save can reuse this R2 URL without re-upload. */
+  const [savedRemoteUrl, setSavedRemoteUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [loadingEdit, setLoadingEdit] = useState(isEdit);
 
   useEffect(() => {
@@ -93,7 +100,12 @@ export default function NewProductScreen() {
         setBrand(p.brand ?? '');
         setCategory(p.category ?? '');
         setNotes(p.notes ?? '');
-        setImageUrl(p.imageUrl ?? '');
+        setPhotoUri(p.imageUrl ?? '');
+        setSavedRemoteUrl(
+          p.imageUrl && /^https?:\/\//i.test(p.imageUrl) && !p.imageUrl.startsWith('data:')
+            ? p.imageUrl
+            : null,
+        );
         setMode('use');
         setError(null);
       } catch (e) {
@@ -110,12 +122,8 @@ export default function NewProductScreen() {
   }, [token, editId]);
 
   async function applyPickedAsset(asset: ImagePicker.ImagePickerAsset) {
-    if (asset.base64) {
-      const mime = asset.mimeType || 'image/jpeg';
-      setImageUrl(`data:${mime};base64,${asset.base64}`);
-      return;
-    }
-    setImageUrl(asset.uri);
+    setPhotoUri(asset.uri);
+    setSavedRemoteUrl(null);
   }
 
   async function pickFromCamera() {
@@ -126,8 +134,7 @@ export default function NewProductScreen() {
     }
     const result = await ImagePicker.launchCameraAsync({
       mediaTypes: ['images'],
-      quality: 0.55,
-      base64: true,
+      quality: 0.7,
     });
     if (!result.canceled && result.assets[0]) {
       await applyPickedAsset(result.assets[0]);
@@ -143,8 +150,7 @@ export default function NewProductScreen() {
     }
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      quality: 0.55,
-      base64: true,
+      quality: 0.7,
     });
     if (!result.canceled && result.assets[0]) {
       await applyPickedAsset(result.assets[0]);
@@ -156,12 +162,15 @@ export default function NewProductScreen() {
     Alert.alert('Product photo', 'Capture a new photo or choose one from your gallery.', [
       { text: 'Camera', onPress: () => void pickFromCamera() },
       { text: 'Gallery', onPress: () => void pickFromGallery() },
-      ...(imageUrl
+      ...(photoUri
         ? [
             {
               text: 'Remove photo',
               style: 'destructive' as const,
-              onPress: () => setImageUrl(''),
+              onPress: () => {
+                setPhotoUri('');
+                setSavedRemoteUrl(null);
+              },
             },
           ]
         : []),
@@ -218,8 +227,36 @@ export default function NewProductScreen() {
       return;
     }
 
+    const authToken = token;
     setSaving(true);
     try {
+      let imageUrl: string | null = null;
+      let imageKey: string | null = null;
+
+      const needsPhoto = !!photoUri.trim();
+      const canReuseRemote =
+        needsPhoto &&
+        !!savedRemoteUrl &&
+        photoUri === savedRemoteUrl &&
+        /^https?:\/\//i.test(savedRemoteUrl) &&
+        !savedRemoteUrl.startsWith('data:');
+
+      async function resolvePhoto() {
+        if (!needsPhoto) return { imageUrl: null as string | null, imageKey: null as string | null };
+        if (canReuseRemote) {
+          return { imageUrl: savedRemoteUrl, imageKey: null as string | null };
+        }
+        setUploadingPhoto(true);
+        try {
+          const uploaded = await uploadProductPhoto(authToken, photoUri.trim());
+          return { imageUrl: uploaded.publicUrl, imageKey: uploaded.key };
+        } finally {
+          setUploadingPhoto(false);
+        }
+      }
+
+      ({ imageUrl, imageKey } = await resolvePhoto());
+
       const body = {
         name: name.trim(),
         barcode: barcode.trim(),
@@ -230,15 +267,49 @@ export default function NewProductScreen() {
         sku: sku.trim() || null,
         color: color.trim() || null,
         notes: notes.trim() || null,
-        imageUrl: imageUrl.trim() || null,
+        imageUrl,
+        imageKey,
       };
-      const result = isEdit
-        ? await api.updateProduct(token, editId, body)
-        : await api.createProduct(token, body);
+
+      async function saveProduct(payload: typeof body) {
+        if (isEdit) {
+          if (!editId) throw new Error('Missing product id');
+          return api.updateProduct(authToken, editId, payload);
+        }
+        return api.createProduct(authToken, payload);
+      }
+
+      let result;
+      try {
+        result = await saveProduct(body);
+      } catch (firstError) {
+        const message = firstError instanceof Error ? firstError.message : '';
+        const shouldRehost =
+          canReuseRemote &&
+          /PUBLIC_PHOTO_BASE_URL|data:|image key|Uploaded image/i.test(message);
+        if (!shouldRehost) throw firstError;
+        setUploadingPhoto(true);
+        try {
+          const uploaded = await uploadProductPhoto(authToken, photoUri.trim());
+          result = await saveProduct({
+            ...body,
+            imageUrl: uploaded.publicUrl,
+            imageKey: uploaded.key,
+          });
+        } finally {
+          setUploadingPhoto(false);
+        }
+      }
+      await queryClient.invalidateQueries({ queryKey: productKeys.lists() });
       router.replace({ pathname: '/product/[id]', params: { id: result.product.id } });
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save product');
+      setError(
+        e instanceof Error
+          ? e.message
+          : 'Could not save product. If the photo failed, try again.',
+      );
     } finally {
+      setUploadingPhoto(false);
       setSaving(false);
     }
   }
@@ -324,8 +395,8 @@ export default function NewProductScreen() {
             <Pressable
               onPress={onPickPhoto}
               style={({ pressed }) => [styles.photoRow, pressed && styles.pressed]}>
-              {imageUrl ? (
-                <Image source={{ uri: imageUrl }} style={styles.photoPreview} resizeMode="cover" />
+              {photoUri ? (
+                <Image source={{ uri: photoUri }} style={styles.photoPreview} contentFit="cover" />
               ) : (
                 <View style={styles.photoIcon}>
                   <MaterialIcons name="add-a-photo" size={22} color={colors.textMuted} />
@@ -334,15 +405,17 @@ export default function NewProductScreen() {
               <View style={styles.flex}>
                 <Text style={styles.fieldLabel}>Product photo</Text>
                 <Text style={styles.optional}>
-                  {imageUrl
-                    ? imageUrl.startsWith('http')
-                      ? 'From public database — tap to change'
-                      : 'Tap to change or remove'
+                  {photoUri
+                    ? uploadingPhoto
+                      ? 'Uploading photo…'
+                      : photoUri.startsWith('http')
+                        ? 'Will upload to cloud on save — tap to change'
+                        : 'Compressed on save — tap to change'
                     : 'Tap to capture or upload (optional)'}
                 </Text>
               </View>
               <View style={styles.photoAdd}>
-                <Text style={styles.photoAddText}>{imageUrl ? 'Change' : 'Add'}</Text>
+                <Text style={styles.photoAddText}>{photoUri ? 'Change' : 'Add'}</Text>
               </View>
             </Pressable>
 
@@ -447,7 +520,13 @@ export default function NewProductScreen() {
                 pressed && !saving && styles.pressed,
               ]}>
               <Text style={styles.saveLabel}>
-                {saving ? 'Saving…' : isEdit ? 'Save changes' : 'Save to catalog'}
+                {uploadingPhoto
+                  ? 'Uploading photo…'
+                  : saving
+                    ? 'Saving…'
+                    : isEdit
+                      ? 'Save changes'
+                      : 'Save to catalog'}
               </Text>
             </Pressable>
           </View>

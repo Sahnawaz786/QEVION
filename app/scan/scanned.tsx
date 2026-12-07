@@ -1,8 +1,8 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { router, Stack } from 'expo-router';
+import { Image } from 'expo-image';
 import {
   Alert,
-  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -86,8 +86,13 @@ export default function ScannedProductsScreen() {
             {items.map((item) => (
               <View key={item.barcode} style={styles.card}>
                 <View style={styles.thumb}>
-                  {item.imageUrl ? (
-                    <Image source={{ uri: item.imageUrl }} style={styles.thumbImage} />
+                  {item.imageUrl && !item.imageUrl.startsWith('data:') ? (
+                    <Image
+                      source={{ uri: item.imageUrl }}
+                      style={styles.thumbImage}
+                      contentFit="cover"
+                      cachePolicy="memory-disk"
+                    />
                   ) : (
                     <MaterialIcons name="inventory-2" size={28} color={colors.outlineVariant} />
                   )}

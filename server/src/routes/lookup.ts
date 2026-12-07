@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { barcodeVariants, normalizeBarcode } from '../lib/barcodeNormalize.js';
 import { lookupPublicBarcode } from '../lib/barcodeLookup.js';
+import { publicProduct } from '../lib/productPublic.js';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth } from '../lib/requireAuth.js';
 
@@ -10,39 +11,6 @@ const barcodeParam = z
   .trim()
   .min(4)
   .max(64);
-
-function publicProduct(product: {
-  id: string;
-  name: string;
-  barcode: string;
-  pricePaise: number;
-  stockQty: number;
-  brand: string | null;
-  category: string | null;
-  sku: string | null;
-  color: string | null;
-  notes: string | null;
-  imageUrl: string | null;
-  createdAt: Date;
-  updatedAt: Date;
-}) {
-  return {
-    id: product.id,
-    name: product.name,
-    barcode: product.barcode,
-    pricePaise: product.pricePaise,
-    priceRupees: product.pricePaise / 100,
-    stockQty: product.stockQty,
-    brand: product.brand,
-    category: product.category,
-    sku: product.sku,
-    color: product.color,
-    notes: product.notes,
-    imageUrl: product.imageUrl,
-    createdAt: product.createdAt,
-    updatedAt: product.updatedAt,
-  };
-}
 
 export async function lookupRoutes(app: FastifyInstance) {
   app.get('/lookup/barcode/:barcode', async (request, reply) => {
@@ -62,7 +30,7 @@ export async function lookupRoutes(app: FastifyInstance) {
 
     const variants = barcodeVariants(barcode);
     const existing = await prisma.product.findFirst({
-      where: { userId: auth.sub, barcode: { in: variants } },
+      where: { userId: auth.sub, barcode: { in: variants }, deletedAt: null },
     });
     if (existing) {
       return {

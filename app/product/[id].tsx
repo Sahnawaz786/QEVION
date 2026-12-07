@@ -1,10 +1,10 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
+import { Image } from 'expo-image';
 import {
   ActivityIndicator,
   Alert,
-  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -128,8 +128,13 @@ export default function ProductDetailScreen() {
         <View style={styles.card}>
           <View style={styles.identityRow}>
             <View style={styles.thumb}>
-              {product.imageUrl ? (
-                <Image source={{ uri: product.imageUrl }} style={styles.thumbImage} resizeMode="cover" />
+              {product.imageUrl && !product.imageUrl.startsWith('data:') ? (
+                <Image
+                  source={{ uri: product.imageUrl }}
+                  style={styles.thumbImage}
+                  contentFit="cover"
+                  cachePolicy="memory-disk"
+                />
               ) : (
                 <MaterialIcons name="inventory-2" size={32} color={colors.outlineVariant} />
               )}
